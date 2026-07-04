@@ -2294,6 +2294,11 @@ contains
        allocate(t_zsmax(np))
    endif
    !
+   if (store_uv_zsmax) then
+       allocate(u_zsmax(np))
+       allocate(v_zsmax(np))
+   endif
+   !
    if (store_tsunami_arrival_time) then
       allocate(tsunami_arrival_time(np))
    endif
@@ -2341,6 +2346,11 @@ contains
    !
    if (store_t_zsmax) then
       t_zsmax = -999.0
+   endif
+   !
+   if (store_uv_zsmax) then
+      u_zsmax = -999.0
+      v_zsmax = -999.0
    endif
    !
    uv = 0.0

@@ -280,6 +280,7 @@ contains
    call read_int_input(500,'storecumprcp',storecumprcp,0)
    call read_int_input(500,'storetwet',storetwet,0)
    call read_int_input(500,'storetzsmax',storetzsmax,0)
+   call read_int_input(500,'storeuvzsmax',storeuvzsmax,0)
    call read_int_input(500,'storehsubgrid',storehsubgrid,0)
    call read_logical_input(500, 'storehmean', store_hmean, .false.)      
    call read_real_input(500,'twet_threshold',twet_threshold,0.01)
@@ -506,6 +507,14 @@ contains
    store_t_zsmax = .false.
    if (storetzsmax==1) then
       store_t_zsmax = .true.
+   endif
+   !
+   ! Cell-centred velocity at the moment of the running max water level.
+   ! Rides the max-output path, so requires dtmaxout (like storevelmax).
+   !
+   store_uv_zsmax = .false.
+   if (storeuvzsmax==1 .and. dtmaxout>0.0) then
+      store_uv_zsmax = .true.
    endif
    !
    store_cumulative_precipitation = .false.
@@ -739,6 +748,7 @@ contains
       infiltration = .false.
       store_velocity = .false.
       store_maximum_velocity = .false.
+      store_uv_zsmax = .false.
       !
    endif
    !

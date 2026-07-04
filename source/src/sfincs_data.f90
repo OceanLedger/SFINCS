@@ -203,6 +203,7 @@ module sfincs_data
       logical       :: store_maximum_velocity
       logical       :: store_maximum_flux
       logical       :: store_t_zsmax
+      logical       :: store_uv_zsmax
       logical       :: store_velocity
       logical       :: store_twet
       logical       :: store_hsubgrid
@@ -268,6 +269,7 @@ module sfincs_data
       integer storecumprcp
       integer storetwet
       integer storetzsmax
+      integer storeuvzsmax
       integer storeqdrain
       integer storezvolume
       integer storestoragevolume      
@@ -593,6 +595,8 @@ module sfincs_data
       real*8, dimension(:),   allocatable :: z_volume
       real*4, dimension(:),   allocatable :: twet
       real*4, dimension(:),   allocatable :: t_zsmax
+      real*4, dimension(:),   allocatable :: u_zsmax
+      real*4, dimension(:),   allocatable :: v_zsmax
       real*4, dimension(:),   allocatable :: tsunami_arrival_time
       real*4, dimension(:),   allocatable :: zs0
       real*4, dimension(:),   allocatable :: zsderv
@@ -1023,6 +1027,8 @@ module sfincs_data
     !!!
     if(allocated(zsmax)) deallocate(zsmax)
     if(allocated(vmax)) deallocate(vmax)
+    if(allocated(u_zsmax)) deallocate(u_zsmax)
+    if(allocated(v_zsmax)) deallocate(v_zsmax)
     if(allocated(qmax)) deallocate(qmax)
     if(allocated(zs)) deallocate(zs)
     !if(allocated(z_volume)) deallocate(z_volume) > this one seems to cause an error, not sure why

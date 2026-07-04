@@ -182,6 +182,11 @@ module sfincs_output
          !$acc update host(t_zsmax)
       endif
       !
+      if (store_uv_zsmax) then
+         !$acc update host(u_zsmax)
+         !$acc update host(v_zsmax)
+      endif
+      !
       if (store_cumulative_precipitation) then
          !$acc update host(cumprcp)
       endif
@@ -236,6 +241,13 @@ module sfincs_output
       if (store_t_zsmax) then
          t_zsmax = -999.0 ! Set t_zsmax back to a small value
          !$acc update device(t_zsmax)
+      endif
+      !
+      if (store_uv_zsmax) then
+         u_zsmax = -999.0 ! Set uv-at-zsmax back to fill
+         v_zsmax = -999.0
+         !$acc update device(u_zsmax)
+         !$acc update device(v_zsmax)
       endif
    endif
    !

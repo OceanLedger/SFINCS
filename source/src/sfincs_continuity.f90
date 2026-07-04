@@ -31,7 +31,7 @@ contains
    !
    ! Put non-default store options in a separate subroutine (all but zsmax) to save computation time when not used (both regular and subgrid):
    !
-   if ((store_maximum_velocity .eqv. .true.) .or. (store_maximum_flux .eqv. .true.) .or. (store_twet .eqv. .true.)) then    
+   if ((store_maximum_velocity .eqv. .true.) .or. (store_maximum_flux .eqv. .true.) .or. (store_twet .eqv. .true.) .or. (store_uv_zsmax .eqv. .true.)) then    
       ! 
       call compute_store_variables(dt)       
       !    
@@ -646,7 +646,7 @@ contains
    !$omp parallel &
    !$omp private ( nmd, nmu, ndm, num, quz, qvz, qz, uvz )
    !$omp do schedule ( dynamic, 256 )
-   !$acc parallel present( kcs, zs, zb, subgrid_z_zmin, q, uv, vmax, qmax, twet, &
+   !$acc parallel present( kcs, zs, zb, subgrid_z_zmin, q, uv, vmax, qmax, twet, zsmax, u_zsmax, v_zsmax, &
    !$acc                   z_index_uv_md, z_index_uv_nd, z_index_uv_mu, z_index_uv_nu )
    !$acc loop gang vector 
    do nm = 1, np
@@ -684,6 +684,26 @@ contains
             vmax(nm) = max(vmax(nm), uvz)
             !
          endif      
+         !
+         ! 1b. store cell-centred velocity at the running max water
+         ! level. Continuity has already set zsmax(nm) =
+         ! max(zsmax(nm), zs(nm)) this step, so equality means this
+         ! step's level IS the running max (ties keep the latest).
+         if (store_uv_zsmax) then
+            if (zs(nm) >= zsmax(nm)) then
+               if (subgrid) then
+                  if ((zs(nm) - subgrid_z_zmin(nm)) > huthresh) then
+                     u_zsmax(nm) = (uv(nmd) + uv(nmu)) / 2
+                     v_zsmax(nm) = (uv(ndm) + uv(num)) / 2
+                  endif
+               else
+                  if ((zs(nm) - zb(nm)) > huthresh) then
+                     u_zsmax(nm) = (uv(nmd) + uv(nmu)) / 2
+                     v_zsmax(nm) = (uv(ndm) + uv(num)) / 2
+                  endif
+               endif
+            endif
+         endif
          !
          ! 2. store qmax         
          if (store_maximum_flux) then

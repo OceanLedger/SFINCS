@@ -18,6 +18,7 @@ module sfincs_ncoutput
       integer :: zs_varid, zsmax_varid, h_varid, u_varid, v_varid, tmax_varid, Seff_varid, t_zsmax_varid
       integer :: zvolume_varid, storagevolume_varid
       integer :: hmax_varid, vmax_varid, qmax_varid, cumprcp_varid, cuminf_varid, windmax_varid
+      integer :: u_zsmax_varid, v_zsmax_varid
       integer :: patm_varid, wind_u_varid, wind_v_varid, precip_varid        
       integer :: hm0_varid, hm0ig_varid, snapwavemsk_varid, tp_varid, tpig_varid, wavdir_varid, dirspr_varid
       integer :: fwx_varid, fwy_varid, beta_varid, snapwavedepth_varid
@@ -459,6 +460,22 @@ contains
       NF90(nf90_put_att(map_file%ncid, map_file%vmax_varid, 'long_name', 'Maximum flow velocity')) 
       NF90(nf90_put_att(map_file%ncid, map_file%vmax_varid, 'cell_methods', 'time: maximum'))
       NF90(nf90_put_att(map_file%ncid, map_file%vmax_varid, 'coordinates', 'x y'))
+   endif
+   !
+   if (store_uv_zsmax) then
+      NF90(nf90_def_var(map_file%ncid, 'u_zsmax', NF90_FLOAT, (/map_file%m_dimid, map_file%n_dimid, map_file%timemax_dimid/), map_file%u_zsmax_varid)) ! grid-aligned velocity component at time of zsmax
+      NF90(nf90_def_var_deflate(map_file%ncid, map_file%u_zsmax_varid, 1, 1, nc_deflate_level))
+      NF90(nf90_put_att(map_file%ncid, map_file%u_zsmax_varid, '_FillValue', FILL_VALUE))
+      NF90(nf90_put_att(map_file%ncid, map_file%u_zsmax_varid, 'units', 'm s-1'))
+      NF90(nf90_put_att(map_file%ncid, map_file%u_zsmax_varid, 'long_name', 'Eastward (grid-aligned) cell-centred velocity at time of maximum water level'))
+   endif
+   !
+   if (store_uv_zsmax) then
+      NF90(nf90_def_var(map_file%ncid, 'v_zsmax', NF90_FLOAT, (/map_file%m_dimid, map_file%n_dimid, map_file%timemax_dimid/), map_file%v_zsmax_varid)) ! grid-aligned velocity component at time of zsmax
+      NF90(nf90_def_var_deflate(map_file%ncid, map_file%v_zsmax_varid, 1, 1, nc_deflate_level))
+      NF90(nf90_put_att(map_file%ncid, map_file%v_zsmax_varid, '_FillValue', FILL_VALUE))
+      NF90(nf90_put_att(map_file%ncid, map_file%v_zsmax_varid, 'units', 'm s-1'))
+      NF90(nf90_put_att(map_file%ncid, map_file%v_zsmax_varid, 'long_name', 'Northward (grid-aligned) cell-centred velocity at time of maximum water level'))
    endif
    !
    if (store_maximum_flux) then
@@ -1291,6 +1308,22 @@ contains
       NF90(nf90_put_att(map_file%ncid, map_file%vmax_varid, 'standard_name', 'maximum_flow_velocity')) ! no standard name available
       NF90(nf90_put_att(map_file%ncid, map_file%vmax_varid, 'long_name', 'Maximum flow velocity')) 
       NF90(nf90_put_att(map_file%ncid, map_file%vmax_varid, 'cell_methods', 'time: maximum'))
+   endif
+   !
+   if (store_uv_zsmax) then
+      NF90(nf90_def_var(map_file%ncid, 'u_zsmax', NF90_FLOAT, (/map_file%nmesh2d_face_dimid, map_file%timemax_dimid/), map_file%u_zsmax_varid)) ! grid-aligned velocity component at time of zsmax
+      NF90(nf90_def_var_deflate(map_file%ncid, map_file%u_zsmax_varid, 1, 1, nc_deflate_level))
+      NF90(nf90_put_att(map_file%ncid, map_file%u_zsmax_varid, '_FillValue', FILL_VALUE))
+      NF90(nf90_put_att(map_file%ncid, map_file%u_zsmax_varid, 'units', 'm s-1'))
+      NF90(nf90_put_att(map_file%ncid, map_file%u_zsmax_varid, 'long_name', 'Eastward (grid-aligned) cell-centred velocity at time of maximum water level'))
+   endif
+   !
+   if (store_uv_zsmax) then
+      NF90(nf90_def_var(map_file%ncid, 'v_zsmax', NF90_FLOAT, (/map_file%nmesh2d_face_dimid, map_file%timemax_dimid/), map_file%v_zsmax_varid)) ! grid-aligned velocity component at time of zsmax
+      NF90(nf90_def_var_deflate(map_file%ncid, map_file%v_zsmax_varid, 1, 1, nc_deflate_level))
+      NF90(nf90_put_att(map_file%ncid, map_file%v_zsmax_varid, '_FillValue', FILL_VALUE))
+      NF90(nf90_put_att(map_file%ncid, map_file%v_zsmax_varid, 'units', 'm s-1'))
+      NF90(nf90_put_att(map_file%ncid, map_file%v_zsmax_varid, 'long_name', 'Northward (grid-aligned) cell-centred velocity at time of maximum water level'))
    endif
    !
    if (store_maximum_flux) then
@@ -3630,6 +3663,24 @@ contains
       NF90(nf90_put_var(map_file%ncid, map_file%vmax_varid, zstmp, (/1, 1, ntmaxout/))) ! write vmax
    endif
    !
+   ! Cell-centred velocity at time of zsmax
+   if (store_uv_zsmax) then
+      zstmp = FILL_VALUE
+      do nm = 1, np
+         n              = z_index_z_n(nm)
+         m              = z_index_z_m(nm)
+         zstmp(m, n)    = u_zsmax(nm)
+      enddo
+      NF90(nf90_put_var(map_file%ncid, map_file%u_zsmax_varid, zstmp, (/1, 1, ntmaxout/))) ! write u_zsmax
+      zstmp = FILL_VALUE
+      do nm = 1, np
+         n              = z_index_z_n(nm)
+         m              = z_index_z_m(nm)
+         zstmp(m, n)    = v_zsmax(nm)
+      enddo
+      NF90(nf90_put_var(map_file%ncid, map_file%v_zsmax_varid, zstmp, (/1, 1, ntmaxout/))) ! write v_zsmax
+   endif
+   !
    ! Maximum flow flux
    !
    if (store_maximum_flux) then
@@ -3831,6 +3882,30 @@ contains
            endif           
        enddo
       NF90(nf90_put_var(map_file%ncid, map_file%vmax_varid, zstmp, (/1, ntmaxout/))) ! write vmax   
+   endif
+   !
+   ! Cell-centred velocity at time of zsmax
+   if (store_uv_zsmax) then
+      zstmp = FILL_VALUE
+      do nmq = 1, quadtree_nr_points
+          nm = index_sfincs_in_quadtree(nmq)
+          if (nm>0) then
+              if (kcs(nm)>0) then
+                  zstmp(nmq) = u_zsmax(nm)
+              endif
+          endif
+      enddo
+      NF90(nf90_put_var(map_file%ncid, map_file%u_zsmax_varid, zstmp, (/1, ntmaxout/))) ! write u_zsmax
+      zstmp = FILL_VALUE
+      do nmq = 1, quadtree_nr_points
+          nm = index_sfincs_in_quadtree(nmq)
+          if (nm>0) then
+              if (kcs(nm)>0) then
+                  zstmp(nmq) = v_zsmax(nm)
+              endif
+          endif
+      enddo
+      NF90(nf90_put_var(map_file%ncid, map_file%v_zsmax_varid, zstmp, (/1, ntmaxout/))) ! write v_zsmax
    endif
    !   
    ! Maximum flow flux
