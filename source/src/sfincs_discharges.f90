@@ -364,7 +364,7 @@ contains
          !
       enddo
       !
-      !$acc update device(qtsrc)
+      !$acc update device(qtsrc(1:nsrc))
       !
    endif
    !
