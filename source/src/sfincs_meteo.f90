@@ -462,6 +462,14 @@ contains
    real*4 wdir
    real*4 facint
    real*4 dxe, dye
+   logical no_amu_wind, no_amp_bg, no_ampr_bg, in_spw
+   !
+   ! M3: file-name checks hoisted out of the per-cell loop -- OpenACC
+   ! compute regions do not support character comparisons, and these never
+   ! change during a run.
+   no_amu_wind = (amufile(1:4) == 'none' .and. netamuamvfile(1:4) == 'none')
+   no_amp_bg   = (ampfile(1:4) == 'none' .and. netampfile == 'none')
+   no_ampr_bg  = (amprfile(1:4) == 'none' .and. netamprfile(1:4) == 'none')
    !
    do itw = 1, 2
       !      
@@ -536,13 +544,251 @@ contains
          enddo
       enddo
       !
+      ! M3: push the refreshed (small, spw_nrows x spw_ncols) polar grid to
+      ! the GPU once per meteo timestep, ahead of the per-cell loop below.
+      !$acc update device(spw_wu01, spw_wv01)
+      if (patmos) then
+         !$acc update device(spw_pabs01)
+      endif
+      if (spw_precip) then
+         !$acc update device(spw_prcp01)
+      endif
+      !
       ! Loop through grid points
       !
-      ! TODO : add openmp and openacc code
+      ! M3 patch: GPU-accelerated when wind_reduction is off (our production
+      ! config -- it requires a z0lfile, which we never set, so this branch
+      ! is always taken in practice). Falls back to the original CPU loop,
+      ! byte-for-byte, when wind_reduction is on (the z0land per-cell
+      ! roughness table below is not ported to device).
       !
+      if (.not. wind_reduction) then
+      !
+      !$acc parallel present( z_xz, z_yz, tauwu0, tauwv0, tauwu1, tauwv1, &
+      !$acc                   windu0, windv0, windu1, windv1, patm0, patm1, prcp0, prcp1, &
+      !$acc                   spw_wu01, spw_wv01, spw_pabs01, spw_prcp01, cdval, cdlgx )
+      !$acc loop gang vector private( x, y, dxe, dye, dstspw, idstspw, ind1, ind2, dj1, &
+      !$acc                           phispw, iphispw, di1, f, wup, wvp, prp, pcp, vmag, cd, &
+      !$acc                           merge_frac, in_spw, ivm, iwa, wa, ip )
       do nm = 1, np
          !
          x = z_xz(nm)
+         y = z_yz(nm)      
+         !
+         ! Compute tauwu0, tauwv0, pabs0, prcp0 at spw_t0
+         !
+         if (crsgeo) then
+            !
+            dxe = (cos(spw_ye01 * pi / 180) * 111111) * (x - spw_xe01)
+            dye = 111111 * (y - spw_ye01)
+            !
+         else
+            !
+            dxe = x - spw_xe01
+            dye = y - spw_ye01
+            !
+         endif
+         !
+         dstspw = sqrt(dxe**2 + dye**2)
+         !
+         ! Initialize meteo data, but only if we don't also use background meteo
+         !
+         if (itw == 1) then
+            !
+            if (no_amu_wind) then            
+               !
+               tauwu0(nm) = 0.0
+               tauwv0(nm) = 0.0
+               !
+               if (store_wind) then
+                  windu0(nm) = 0.0
+                  windv0(nm) = 0.0
+               endif   
+               !
+            endif
+            !
+            if (patmos .and. no_amp_bg) then
+               patm0(nm) = gapres
+            endif   
+            !
+            if (precip .and. spw_precip) then
+              if (no_ampr_bg) then            
+                  prcp0(nm) = 0.0 ! m/s
+               endif
+            endif
+            !
+         else
+            !
+            if (no_amu_wind) then            
+               !
+               tauwu1(nm) = 0.0
+               tauwv1(nm) = 0.0
+               !
+               if (store_wind) then
+                  windu1(nm) = 0.0
+                  windv1(nm) = 0.0
+               endif   
+               !
+            endif
+            !
+            if (patmos .and. no_amp_bg) then
+               patm1(nm) = gapres
+            endif   
+            !
+            if (precip .and. spw_precip) then
+               if (no_ampr_bg) then            
+                  prcp1(nm) = 0.0 ! m/s
+               endif
+            endif
+            !
+         endif
+         !
+         in_spw = (dstspw <= spw_radius) ! Point within spiderweb
+         !
+         if (in_spw) then
+         !
+         ! Determine row indices
+         !
+         idstspw = int(dstspw / dradspw)
+         idstspw = max(idstspw, 1)
+         ind1(1) = idstspw
+         ind1(2) = idstspw
+         ind1(3) = idstspw + 1
+         ind1(4) = idstspw + 1
+         in_spw = (ind1(3) <= spw_nrows)
+         endif
+         !
+         if (in_spw) then
+         dj1     = (dstspw - dradspw * idstspw) / dradspw
+         ! When dstspw < dradspw (point within first radial bin), idstspw is clamped to 1
+         ! but the raw dj1 formula yields a negative value. Clamp to 0 so bilinear weights
+         ! remain in [0,1] and do not produce unphysical negative contributions.
+         dj1     = max(dj1, 0.0)
+         phispw  = 0.5*pi - atan2(dye, dxe) ! Geographic
+         phispw  = modulo(phispw, 2 * pi)
+         !
+         ! Determine column indices
+         !
+         iphispw = min(int(phispw / dphispw) + 1, spw_ncols)
+         ind2(1) = iphispw
+         ind2(2) = iphispw + 1
+         ind2(3) = iphispw + 1
+         ind2(4) = iphispw
+         if (ind2(2) > spw_ncols) ind2(2) = 1
+         if (ind2(3) > spw_ncols) ind2(3) = 1
+         di1     = (phispw - dphispw * (iphispw - 1)) / dphispw
+         !
+         ! Weight factors
+         !    
+         f(1) = (1.0 - di1) * (1.0 - dj1)
+         f(2) = (      di1) * (1.0 - dj1)
+         f(3) = (      di1) * (      dj1) 
+         f(4) = (1.0 - di1) * (      dj1)
+         !
+         ! Wind
+         !
+         wup = 0.0
+         wvp = 0.0
+         prp = 0.0
+         pcp = 0.0
+         !                 
+         do ip = 1, 4
+            !
+            wup     = wup + f(ip) * spw_wu01(ind1(ip), ind2(ip))
+            wvp     = wvp + f(ip) * spw_wv01(ind1(ip), ind2(ip))
+            !
+            if (patmos) then
+               pcp  = pcp + f(ip) * spw_pabs01(ind1(ip), ind2(ip))
+            endif
+            !
+            if (precip .and. spw_precip) then
+               prp  = prp + f(ip) * spw_prcp01(ind1(ip), ind2(ip))
+            endif
+            !
+         enddo
+         !
+         ! Compute wind stress
+         !
+         vmag   = sqrt(wup**2 + wvp**2)
+         !
+         if (waveage > 0.0) then
+            !
+            ! Determine Cd with wave age based on LGX method
+            !
+            wa = max(min(waveage, 1.99), 0.1001)
+            !
+            ivm = max(int(vmag / 2.0), 1)
+            iwa = int(wa / 0.1)
+            cd = 0.001 * cdlgx(ivm, iwa)
+            !
+         else
+            !
+            cd = cdval(int(vmag * 10) + 1)
+            !
+         endif
+         !
+         ! Merge frac for merging with background winds
+         !
+         if (dstspw > spw_merge_frac * spw_radius) then
+            merge_frac = (1.0 / (1.0 - min(spw_merge_frac, 0.999))) * (spw_radius - dstspw) / spw_radius
+         else
+            merge_frac = 1.0
+         endif
+         ! 
+         merge_frac = merge_frac * tspinup_fac
+         !
+         !
+         if (itw == 1) then
+            ! 
+            tauwu0(nm) = (1.0 - merge_frac) * tauwu0(nm) + merge_frac * vmag * ( cosrot * wup + sinrot * wvp) * rhoa * cd / rhow
+            tauwv0(nm) = (1.0 - merge_frac) * tauwv0(nm) + merge_frac * vmag * (-sinrot * wup + cosrot * wvp) * rhoa * cd / rhow
+            ! 
+            if (patmos) then
+               patm0(nm) = (1.0 - merge_frac) * patm0(nm) + merge_frac * pcp
+            endif
+            ! 
+            if (precip .and. spw_precip) then
+               prcp0(nm) = (1.0 - merge_frac) * prcp0(nm) + merge_frac * prp / (1000 * 3600) ! m/s
+            endif
+            ! 
+            if (store_wind) then
+               windu0(nm) = (1.0 - merge_frac) * windu0(nm) + merge_frac * wup
+               windv0(nm) = (1.0 - merge_frac) * windv0(nm) + merge_frac * wvp
+            endif   
+            ! 
+         else
+            ! 
+            tauwu1(nm) = (1.0 - merge_frac) * tauwu1(nm) + merge_frac * vmag * ( cosrot * wup + sinrot * wvp) * rhoa * cd / rhow
+            tauwv1(nm) = (1.0 - merge_frac) * tauwv1(nm) + merge_frac * vmag * (-sinrot * wup + cosrot * wvp) * rhoa * cd / rhow
+            ! 
+            if (patmos) then
+               patm1(nm)  = (1.0 - merge_frac) * patm1(nm) + merge_frac * pcp
+            endif
+            ! 
+            if (precip .and. spw_precip) then
+               prcp1(nm)  = (1.0 - merge_frac) * prcp1(nm) + merge_frac * prp / (1000 * 3600) ! m/s
+            endif
+            ! 
+            if (store_wind) then
+               !
+               windu1(nm) = (1.0 - merge_frac) * windu1(nm) + merge_frac * wup
+               windv1(nm) = (1.0 - merge_frac) * windv1(nm) + merge_frac * wvp
+               !
+            endif   
+            ! 
+         endif
+         !
+         !
+         endif ! in_spw (row bounds check, from cycle2)
+      enddo
+      !$acc end parallel
+
+      else
+      !
+      ! ---- CPU fallback: wind_reduction is on (unused in production; the
+      ! z0land per-cell roughness lookup below is not ported to device) ----
+      !
+      do nm = 1, np
          y = z_yz(nm)      
          !
          ! Compute tauwu0, tauwv0, pabs0, prcp0 at spw_t0
@@ -780,6 +1026,8 @@ contains
          endif
          !
       enddo                          
+      endif ! .not. wind_reduction
+
    enddo
    !
    end subroutine

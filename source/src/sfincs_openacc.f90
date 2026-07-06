@@ -13,6 +13,7 @@ contains
    ! Copy arrays to GPU memory
    ! 
    !$acc enter data, copyin( kcs, kfuv, kcuv, zs, zs0, zsderv, q, q0, uv, uv0, zb, zbuv, zbuvmx, zsmax, maxzsm, qmax, vmax, u_zsmax, v_zsmax, t_zsmax, twet, zsm, z_volume, &
+   !$acc                   z_xz, z_yz, cdval, cdlgx, spw_wu01, spw_wv01, spw_pabs01, spw_prcp01, &
    !$acc               z_flags_iref, uv_flags_iref, uv_flags_type, uv_flags_dir, mask_adv, &
    !$acc               index_kcuv2, nmikcuv2, nmbkcuv2, ibkcuv2, zsb, zsb0, ibuvdir, uvmean, &
    !$acc               subgrid_uv_zmin, subgrid_uv_zmax, subgrid_uv_havg, subgrid_uv_nrep, subgrid_uv_pwet, &
@@ -47,6 +48,7 @@ contains
    subroutine finalize_openacc()
    !
    !$acc exit data delete( kcs, kfuv, kcuv, zs, zs0, zsderv, q, q0, uv, uv0, zb, zbuv, zbuvmx, zsmax, maxzsm, qmax, vmax, u_zsmax, v_zsmax, t_zsmax, twet, zsm, z_volume, &
+   !$acc                   z_xz, z_yz, cdval, cdlgx, spw_wu01, spw_wv01, spw_pabs01, spw_prcp01, &
    !$acc               z_flags_iref, uv_flags_iref, uv_flags_type, uv_flags_dir, mask_adv, &
    !$acc               index_kcuv2, nmikcuv2, nmbkcuv2, ibkcuv2, zsb, zsb0, ibuvdir, uvmean, &
    !$acc               subgrid_uv_zmin, subgrid_uv_zmax, subgrid_uv_havg, subgrid_uv_nrep, subgrid_uv_pwet, &
