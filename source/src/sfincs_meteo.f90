@@ -1811,6 +1811,8 @@ contains
    !
    real*8   :: t
    !
+   logical  :: meteo_on_device
+   !
    call system_clock(count0, count_rate, count_max)
    !
    if (amufile(1:4) /= 'none' .or. netamuamvfile(1:4) /= 'none') then
@@ -1837,19 +1839,37 @@ contains
       !
    endif
    !
-   ! Update wind and atmospheric pressure fields on device
+   ! Update wind and atmospheric pressure fields on device.
    !
-   !$acc update device( tauwu0, tauwu1, tauwv0, tauwv1, patm0, patm1 )
+   ! M3: update_spiderweb_data's GPU path (non-wind_reduction) computes
+   ! tauw*/patm*/wind*/prcp* DIRECTLY on device. A blanket host->device copy
+   ! here would clobber those with the (never-updated, ~0) host arrays -- which
+   ! wiped atmospheric pressure to zero and produced a spurious ~11 m
+   ! inverse-barometer surge. So skip the sync exactly when the on-device
+   ! spiderweb path is the sole meteo source; all host-computed paths (gridded
+   ! amu/amp/ampr, and the wind_reduction CPU fallback) still need it.
    !
-   if (store_wind) then
+   meteo_on_device = (spwfile(1:4) /= 'none' .or. netspwfile(1:4) /= 'none') &
+                     .and. .not. wind_reduction &
+                     .and. amufile(1:4) == 'none' .and. netamuamvfile(1:4) == 'none' &
+                     .and. ampfile(1:4) == 'none' .and. netampfile(1:4) == 'none' &
+                     .and. amprfile(1:4) == 'none' .and. netamprfile(1:4) == 'none'
+   !
+   if (.not. meteo_on_device) then
       !
-      !$acc update device( windu0, windu1, windv0, windv1 )
+      !$acc update device( tauwu0, tauwu1, tauwv0, tauwv1, patm0, patm1 )
       !
-   endif
-   !   
-   if (precip) then
+      if (store_wind) then
+         !
+         !$acc update device( windu0, windu1, windv0, windv1 )
+         !
+      endif
       !
-      !$acc update device( prcp0, prcp1 )
+      if (precip) then
+         !
+         !$acc update device( prcp0, prcp1 )
+         !
+      endif
       !
    endif
    !
