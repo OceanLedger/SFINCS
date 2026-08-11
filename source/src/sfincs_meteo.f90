@@ -428,7 +428,27 @@ contains
          call write_log(logstr, 1)
       endif
       !
-   endif   
+   endif
+   !
+   ! The per-update interpolation buffers (*01) are device-resident: they are in
+   ! the enter/exit data lists in sfincs_openacc.f90 so the sampling kernels can
+   ! declare them present(). Each is only allocated inside the branch that reads
+   ! its own forcing file, and !$acc enter data copyin of an UNALLOCATED
+   ! allocatable is not valid, so give the unused ones a 1x1 stub. This routine
+   ! runs (sfincs_lib.f90:146) well before initialize_openacc (:318), so by the
+   ! time the data region is created every buffer exists.
+   !
+   ! spw_* is included even though it predates this: it has the same exposure,
+   ! it just never fired because every production run carries a spiderweb.
+   !
+   if (.not. allocated(spw_wu01))   allocate(spw_wu01(1, 1))
+   if (.not. allocated(spw_wv01))   allocate(spw_wv01(1, 1))
+   if (.not. allocated(spw_pabs01)) allocate(spw_pabs01(1, 1))
+   if (.not. allocated(spw_prcp01)) allocate(spw_prcp01(1, 1))
+   if (.not. allocated(amuv_wu01))  allocate(amuv_wu01(1, 1))
+   if (.not. allocated(amuv_wv01))  allocate(amuv_wv01(1, 1))
+   if (.not. allocated(amp_patm01)) allocate(amp_patm01(1, 1))
+   if (.not. allocated(ampr_pr01))  allocate(ampr_pr01(1, 1))
    !
    end subroutine
    !
@@ -1090,15 +1110,31 @@ contains
          enddo
       enddo
       !
+      ! The time interpolation above is over the (small) forcing grid and stays
+      ! on the host; push the result to the device for the sampling loop below.
+      !
+      !$acc update device(amuv_wu01, amuv_wv01) if(.not. wind_reduction)
+      !
       ! Loop through grid points
       !
       yul = amuv_y_llcorner + (amuv_nrows - 1)*amuv_dy + 0.5*amuv_dy
       xll = amuv_x_llcorner + 0.5*amuv_dx
       !
+      ! Sampling runs on device so it writes the same copy of tauw*/wind* as the
+      ! spiderweb kernel, which then blends into it via merge_frac. The if()
+      ! clause mirrors update_spiderweb_data's wind_reduction branch: both paths
+      ! must agree on where the meteo arrays live, or one clobbers the other.
+      !
+      !$acc parallel if(.not. wind_reduction) &
+      !$acc          present( z_xz, z_yz, tauwu0, tauwv0, tauwu1, tauwv1, &
+      !$acc                   windu0, windv0, windu1, windv1, &
+      !$acc                   amuv_wu01, amuv_wv01, cdval, cdlgx )
+      !$acc loop gang vector private( x, y, ix, iy, ind1, ind2, di1, dj1, f, &
+      !$acc                           wup, wvp, vmag, cd, ivm, iwa, wa, ip )
       do nm = 1, np
          !
          x = z_xz(nm)
-         y = z_yz(nm)      
+         y = z_yz(nm)
          !
          ! Determine row indices
          !
@@ -1118,6 +1154,9 @@ contains
          ind2(4) = ix
          di1     = (x - (xll + (ix - 1)*amuv_dx)) / amuv_dx
          !
+         ! The out-of-grid early exit is written as a branch rather than `cycle`
+         ! so the body is a single structured block inside the ACC loop.
+         !
          if (iy<=1 .or. iy>=amuv_nrows .or. ix<=0 .or. ix>=amuv_ncols) then
             !
             ! Point outside rectangular amu/amv grid, this should really produce an error ...
@@ -1130,83 +1169,84 @@ contains
                tauwv1(nm) = 0.0
             endif
             !
-            cycle
-            !
-         endif
-         !            
-         ! Weight factors
-         !    
-         f(1) = (1.0 - di1) * (1.0 - dj1)
-         f(2) = (      di1) * (1.0 - dj1)
-         f(3) = (      di1) * (      dj1) 
-         f(4) = (1.0 - di1) * (      dj1)
-         !
-         ! Wind
-         !
-         wup = 0.0
-         wvp = 0.0
-         !                 
-         do ip = 1, 4
-            !
-            wup     = wup + f(ip)*amuv_wu01(ind1(ip),ind2(ip))
-            wvp     = wvp + f(ip)*amuv_wv01(ind1(ip),ind2(ip))
-            !
-         enddo
-         !
-         ! Compute wind stress
-         !
-         vmag   = sqrt(wup**2 + wvp**2)
-         !
-         if (waveage>0) then
-            !
-            ! Determine Cd with wave age based on LGX method
-            !
-            wa = max(min(waveage, 1.99), 0.1001)
-            !            
-            ivm = max(int(vmag/2.0), 1)
-            iwa = int(wa/0.1)
-            cd = 0.001*cdlgx(ivm, iwa)                  
-            !
          else
             !
-            cd = cdval(int(vmag*10)+1)
+            ! Weight factors
+            !
+            f(1) = (1.0 - di1) * (1.0 - dj1)
+            f(2) = (      di1) * (1.0 - dj1)
+            f(3) = (      di1) * (      dj1)
+            f(4) = (1.0 - di1) * (      dj1)
+            !
+            ! Wind
+            !
+            wup = 0.0
+            wvp = 0.0
+            !
+            do ip = 1, 4
+               !
+               wup     = wup + f(ip)*amuv_wu01(ind1(ip),ind2(ip))
+               wvp     = wvp + f(ip)*amuv_wv01(ind1(ip),ind2(ip))
+               !
+            enddo
+            !
+            ! Compute wind stress
+            !
+            vmag   = sqrt(wup**2 + wvp**2)
+            !
+            if (waveage>0) then
+               !
+               ! Determine Cd with wave age based on LGX method
+               !
+               wa = max(min(waveage, 1.99), 0.1001)
+               !
+               ivm = max(int(vmag/2.0), 1)
+               iwa = int(wa/0.1)
+               cd = 0.001*cdlgx(ivm, iwa)
+               !
+            else
+               !
+               cd = cdval(int(vmag*10)+1)
+               !
+            endif
+            !
+            if (radstr) then
+               !
+               ! Treat wind speeds as radiation stresses (temporary solution for including wave forcing)
+               !
+               if (itw==1) then
+                  tauwu0(nm) = ( cosrot*wup + sinrot*wvp)/rhow
+                  tauwv0(nm) = (-sinrot*wup + cosrot*wvp)/rhow
+               else
+                  tauwu1(nm) = ( cosrot*wup + sinrot*wvp)/rhow
+                  tauwv1(nm) = (-sinrot*wup + cosrot*wvp)/rhow
+               endif
+               !
+            else
+               !
+               if (itw==1) then
+                  tauwu0(nm) = vmag*( cosrot*wup + sinrot*wvp)*rhoa*cd/rhow
+                  tauwv0(nm) = vmag*(-sinrot*wup + cosrot*wvp)*rhoa*cd/rhow
+                  if (store_wind) then
+                     windu0(nm) = wup
+                     windv0(nm) = wvp
+                  endif
+               else
+                  tauwu1(nm) = vmag*( cosrot*wup + sinrot*wvp)*rhoa*cd/rhow
+                  tauwv1(nm) = vmag*(-sinrot*wup + cosrot*wvp)*rhoa*cd/rhow
+                  if (store_wind) then
+                     windu1(nm) = wup
+                     windv1(nm) = wvp
+                  endif
+               endif
+               !
+            endif
             !
          endif
          !
-         !
-         if (radstr) then
-            !
-            ! Treat wind speeds as radiation stresses (temporary solution for including wave forcing)  
-            !   
-            if (itw==1) then
-               tauwu0(nm) = ( cosrot*wup + sinrot*wvp)/rhow
-               tauwv0(nm) = (-sinrot*wup + cosrot*wvp)/rhow
-            else
-               tauwu1(nm) = ( cosrot*wup + sinrot*wvp)/rhow
-               tauwv1(nm) = (-sinrot*wup + cosrot*wvp)/rhow
-            endif
-            !
-         else   
-            !
-            if (itw==1) then
-               tauwu0(nm) = vmag*( cosrot*wup + sinrot*wvp)*rhoa*cd/rhow
-               tauwv0(nm) = vmag*(-sinrot*wup + cosrot*wvp)*rhoa*cd/rhow
-               if (store_wind) then
-                  windu0(nm) = wup
-                  windv0(nm) = wvp
-               endif   
-            else
-               tauwu1(nm) = vmag*( cosrot*wup + sinrot*wvp)*rhoa*cd/rhow
-               tauwv1(nm) = vmag*(-sinrot*wup + cosrot*wvp)*rhoa*cd/rhow
-               if (store_wind) then
-                  windu1(nm) = wup
-                  windv1(nm) = wvp
-               endif   
-            endif
-            !
-         endif
-         !
-      enddo                          
+      enddo
+      !$acc end parallel
+      !
    enddo
    !
    end subroutine
@@ -1266,15 +1306,26 @@ contains
          enddo
       enddo
       !
+      ! The time interpolation above is over the (small) forcing grid and stays
+      ! on the host; push the result to the device for the sampling loop below.
+      !
+      !$acc update device(amp_patm01) if(.not. wind_reduction)
+      !
       ! Loop through grid points
       !
       yul = amp_y_llcorner + (amp_nrows - 1) * amp_dy + 0.5 * amp_dy
       xll = amp_x_llcorner + 0.5 * amp_dx
       !
+      ! On device so patm* is written in the same memory the spiderweb kernel
+      ! blends into; see the note in update_amuv_data.
+      !
+      !$acc parallel if(.not. wind_reduction) &
+      !$acc          present( z_xz, z_yz, patm0, patm1, amp_patm01 )
+      !$acc loop gang vector private( x, y, ix, iy, ind1, ind2, di1, dj1, f, pr, ip )
       do nm = 1, np
          !
          x = z_xz(nm)
-         y = z_yz(nm)      
+         y = z_yz(nm)
          !
          ! Determine row indices
          !
@@ -1294,6 +1345,8 @@ contains
          ind2(4) = ix
          di1     = (x - (xll + (ix - 1) * amp_dx)) / amp_dx
          !
+         ! Branch rather than `cycle` so the body is one structured block.
+         !
          if (iy <= 1 .or. iy >= amp_nrows .or. ix <= 0 .or. ix >= amp_ncols) then
             !
             ! Point outside rectangular amp grid
@@ -1308,34 +1361,35 @@ contains
                !
             endif
             !
-            cycle
-            !
-         endif
-         !            
-         ! Weight factors
-         !    
-         f(1) = (1.0 - di1) * (1.0 - dj1)
-         f(2) = (      di1) * (1.0 - dj1)
-         f(3) = (      di1) * (      dj1) 
-         f(4) = (1.0 - di1) * (      dj1)
-         !
-         ! Wind
-         !
-         pr = 0.0
-         !                 
-         do ip = 1, 4
-            !
-            pr = pr + f(ip) * amp_patm01(ind1(ip), ind2(ip))
-            !
-         enddo
-         !
-         if (itw == 1) then
-            patm0(nm)  = pr
          else
-            patm1(nm)  = pr
+            !
+            ! Weight factors
+            !
+            f(1) = (1.0 - di1) * (1.0 - dj1)
+            f(2) = (      di1) * (1.0 - dj1)
+            f(3) = (      di1) * (      dj1)
+            f(4) = (1.0 - di1) * (      dj1)
+            !
+            ! Pressure
+            !
+            pr = 0.0
+            !
+            do ip = 1, 4
+               !
+               pr = pr + f(ip) * amp_patm01(ind1(ip), ind2(ip))
+               !
+            enddo
+            !
+            if (itw == 1) then
+               patm0(nm)  = pr
+            else
+               patm1(nm)  = pr
+            endif
+            !
          endif
          !
-      enddo                          
+      enddo
+      !$acc end parallel
       !
    enddo
    !
@@ -1403,15 +1457,26 @@ contains
          enddo
       enddo
       !
+      ! The time interpolation above is over the (small) forcing grid and stays
+      ! on the host; push the result to the device for the sampling loop below.
+      !
+      !$acc update device(ampr_pr01) if(.not. wind_reduction)
+      !
       ! Loop through grid points
       !
       yul = ampr_y_llcorner + (ampr_nrows - 1)*ampr_dy + 0.5*ampr_dy
       xll = ampr_x_llcorner + 0.5*ampr_dx
       !
+      ! On device so prcp* is written in the same memory the spiderweb kernel
+      ! blends into; see the note in update_amuv_data.
+      !
+      !$acc parallel if(.not. wind_reduction) &
+      !$acc          present( z_xz, z_yz, prcp0, prcp1, ampr_pr01 )
+      !$acc loop gang vector private( x, y, ix, iy, ind1, ind2, di1, dj1, f, prp, ip )
       do nm = 1, np
          !
          x = z_xz(nm)
-         y = z_yz(nm)      
+         y = z_yz(nm)
          !
          ! Determine row indices
          !
@@ -1431,6 +1496,8 @@ contains
          ind2(4) = ix
          di1     = (x - (xll + (ix - 1)*ampr_dx)) / ampr_dx
          !
+         ! Branch rather than `cycle` so the body is one structured block.
+         !
          if (iy<=1 .or. iy>=ampr_nrows .or. ix<=0 .or. ix>=ampr_ncols) then
             !
             ! Point outside rectangular ampr grid
@@ -1445,34 +1512,36 @@ contains
                !
             endif
             !
-            cycle
-            !
-         endif
-         !
-         ! Weight factors
-         !    
-         f(1) = (1.0 - di1) * (1.0 - dj1)
-         f(2) = (      di1) * (1.0 - dj1)
-         f(3) = (      di1) * (      dj1) 
-         f(4) = (1.0 - di1) * (      dj1)
-         !
-         ! Wind
-         !
-         prp = 0.0
-         !                 
-         do ip = 1, 4
-            !
-            prp     = prp + f(ip) * ampr_pr01(ind1(ip), ind2(ip))
-            !
-         enddo
-         !
-         if (itw == 1) then
-            prcp0(nm)  = prp / (1000 * 3600) ! m/s
          else
-            prcp1(nm)  = prp / (1000 * 3600) ! m/s
+            !
+            ! Weight factors
+            !
+            f(1) = (1.0 - di1) * (1.0 - dj1)
+            f(2) = (      di1) * (1.0 - dj1)
+            f(3) = (      di1) * (      dj1)
+            f(4) = (1.0 - di1) * (      dj1)
+            !
+            ! Precipitation
+            !
+            prp = 0.0
+            !
+            do ip = 1, 4
+               !
+               prp     = prp + f(ip) * ampr_pr01(ind1(ip), ind2(ip))
+               !
+            enddo
+            !
+            if (itw == 1) then
+               prcp0(nm)  = prp / (1000 * 3600) ! m/s
+            else
+               prcp1(nm)  = prp / (1000 * 3600) ! m/s
+            endif
+            !
          endif
          !
-      enddo                          
+      enddo
+      !$acc end parallel
+      !
    enddo
    !
    end subroutine
@@ -1841,19 +1910,25 @@ contains
    !
    ! Update wind and atmospheric pressure fields on device.
    !
-   ! M3: update_spiderweb_data's GPU path (non-wind_reduction) computes
-   ! tauw*/patm*/wind*/prcp* DIRECTLY on device. A blanket host->device copy
-   ! here would clobber those with the (never-updated, ~0) host arrays -- which
-   ! wiped atmospheric pressure to zero and produced a spurious ~11 m
-   ! inverse-barometer surge. So skip the sync exactly when the on-device
-   ! spiderweb path is the sole meteo source; all host-computed paths (gridded
-   ! amu/amp/ampr, and the wind_reduction CPU fallback) still need it.
+   ! M3: the spiderweb path (non-wind_reduction) computes tauw*/patm*/wind*/prcp*
+   ! DIRECTLY on device, and since M4 so do the gridded amu/amp/ampr samplers.
+   ! A blanket host->device copy here would clobber all of them with the
+   ! never-updated (~0) host arrays -- which wiped atmospheric pressure to zero
+   ! and produced a spurious ~11 m inverse-barometer surge.
    !
-   meteo_on_device = (spwfile(1:4) /= 'none' .or. netspwfile(1:4) /= 'none') &
-                     .and. .not. wind_reduction &
-                     .and. amufile(1:4) == 'none' .and. netamuamvfile(1:4) == 'none' &
-                     .and. ampfile(1:4) == 'none' .and. netampfile(1:4) == 'none' &
-                     .and. amprfile(1:4) == 'none' .and. netamprfile(1:4) == 'none'
+   ! M4 note: 0006 skipped the sync only when the spiderweb was the SOLE meteo
+   ! source, which left spiderweb + gridded broken -- the gridded samplers wrote
+   ! host memory, the spiderweb wrote device memory, and this copy then threw the
+   ! spiderweb away, so the run was forced by the background alone. Now every
+   ! sampler writes device memory and the gridded fields are already in place
+   ! when update_spiderweb_data blends into them via merge_frac, which is what
+   ! the blend was always written to expect.
+   !
+   ! The only host-computed path left is the wind_reduction CPU fallback, and its
+   ! if() clauses keep the gridded samplers on the host in lockstep. So the sync
+   ! is needed exactly when wind_reduction is on.
+   !
+   meteo_on_device = .not. wind_reduction
    !
    if (.not. meteo_on_device) then
       !
