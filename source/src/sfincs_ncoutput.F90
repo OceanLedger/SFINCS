@@ -3280,7 +3280,7 @@ contains
             nmd1 = z_index_uv_md(nm)
             nmu1 = z_index_uv_mu(nm)
             ndm1 = z_index_uv_nd(nm)
-            num1 = z_index_uv_mu(nm)
+            num1 = z_index_uv_nu(nm)
             uz  = 0.5 * (uv(nmd1) + uv(nmu1))
             vz  = 0.5 * (uv(ndm1) + uv(num1))
             !
